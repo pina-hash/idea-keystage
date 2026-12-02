@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use keystage_automation::token::{ControlFile, CONTROL_FILE};
+use keystage_automation::token::{is_token, ControlFile, CONTROL_FILE};
 use keystage_automation::tools::ToolDef;
 use serde_json::{json, Value};
 
@@ -54,7 +54,14 @@ impl HttpApp {
 
     fn file(&self) -> Result<ControlFile, String> {
         let text = std::fs::read_to_string(&self.control).map_err(|_| NOT_RUNNING.to_string())?;
-        serde_json::from_str(&text).map_err(|_| NOT_RUNNING.to_string())
+        let f: ControlFile = serde_json::from_str(&text).map_err(|_| NOT_RUNNING.to_string())?;
+        // The token goes into a request header as is: anything but the 64
+        // hex digits the app writes (a line break would add headers) and a
+        // real port is a damaged file, and nothing is sent.
+        if !is_token(&f.token) || f.port == 0 {
+            return Err(NOT_RUNNING.to_string());
+        }
+        Ok(f)
     }
 
     fn send(
@@ -376,5 +383,51 @@ mod tests {
             control: d.path().join("none.json"),
         };
         assert_eq!(missing.tools().err().as_deref(), Some(NOT_RUNNING));
+    }
+
+    #[test]
+    fn a_damaged_control_file_sends_nothing() {
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind");
+        l.set_nonblocking(true).expect("nb");
+        let port = l.local_addr().expect("a").port();
+        let d = tempfile::tempdir().expect("d");
+        let control = d.path().join("control.json");
+        let good = "a".repeat(64);
+        let injected = format!("{good}\r\nX-Injected: 1");
+        for (p, token) in [
+            (port, injected.as_str()),
+            (port, "short"),
+            (0, good.as_str()),
+        ] {
+            std::fs::write(
+                &control,
+                json!({"port": p, "token": token, "version": "0.3.0"}).to_string(),
+            )
+            .expect("w");
+            let app = HttpApp {
+                control: control.clone(),
+            };
+            assert_eq!(app.tools().err().as_deref(), Some(NOT_RUNNING), "{token}");
+        }
+        assert!(l.accept().is_err(), "no connection was made");
+        // The same file with a good token does connect (positive control).
+        std::fs::write(
+            &control,
+            json!({"port": port, "token": good, "version": "0.3.0"}).to_string(),
+        )
+        .expect("w");
+        let app = HttpApp { control };
+        let t = std::thread::spawn(move || app.tools());
+        let mut accepted = None;
+        for _ in 0..200 {
+            if let Ok((s, _)) = l.accept() {
+                accepted = Some(s);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let s = accepted.expect("the good file connects");
+        drop(s);
+        assert!(t.join().expect("j").is_err());
     }
 }

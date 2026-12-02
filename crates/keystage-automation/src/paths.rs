@@ -57,11 +57,50 @@ fn lexical(path: &str) -> Result<PathBuf, PathError> {
     if path.split(['/', '\\']).any(|s| s == ".." || s == ".") {
         return Err(PathError::Traversal);
     }
+    // Windows opens a reserved device name in any folder (`C:\Videos\COM1`,
+    // `nul.mp4`); resolving one could open a serial port or the console.
+    if path.split(['/', '\\']).any(is_device_name) {
+        return Err(PathError::Device);
+    }
     Ok(p)
+}
+
+/// True for a Windows reserved device name, with or without an extension
+/// and trailing dots or spaces: `CON`, `prn.txt`, `COM1`, `LPT9 `, `CONIN$`.
+fn is_device_name(segment: &str) -> bool {
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches([' ', '.'])
+        .to_ascii_uppercase();
+    match stem.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
+        s if s.len() == 4 && (s.starts_with("COM") || s.starts_with("LPT")) => {
+            // COM0 to COM9 and the superscript digits Windows also reserves.
+            let last = s.chars().nth(3).unwrap_or(' ');
+            last.is_ascii_digit() || matches!(last, '\u{b9}' | '\u{b2}' | '\u{b3}')
+        }
+        _ => false,
+    }
+}
+
+/// A network path (`\\server\share\...`): resolving one makes Windows
+/// connect to that server and offer the user's credentials, so it is only
+/// looked at when a root is itself on the network.
+fn is_network(path: &str) -> bool {
+    let b = path.as_bytes();
+    let slash = |c: u8| matches!(c, b'\\' | b'/');
+    // `\\?\` and `\\.\` are device syntax, refused as such by `lexical`.
+    let device = b.len() >= 4 && matches!(b[2], b'?' | b'.') && slash(b[3]);
+    b.len() >= 2 && slash(b[0]) && slash(b[1]) && !device
 }
 
 /// The resolved file, if `path` is a file inside one of `roots`.
 pub fn allowed(path: &str, roots: &[PathBuf]) -> Result<PathBuf, PathError> {
+    if is_network(path) && !roots.iter().any(|r| is_network(&r.to_string_lossy())) {
+        return Err(PathError::Outside);
+    }
     let p = lexical(path)?;
     let real = std::fs::canonicalize(&p).map_err(|_| PathError::Missing)?;
     let inside = roots
@@ -146,6 +185,42 @@ mod tests {
             allowed(&s(&rec.join("sub")), &roots),
             Err(PathError::NotAFile)
         );
+    }
+
+    #[test]
+    fn device_names_and_network_paths_are_refused_unread() {
+        let d = tempfile::tempdir().expect("d");
+        let rec = d.path().join("Videos");
+        fs::create_dir_all(&rec).expect("mk");
+        let roots = vec![rec.clone()];
+        let s = |name: &str| rec.join(name).to_string_lossy().to_string();
+        for name in [
+            "CON", "nul", "aux.mp4", "COM1", "com9.txt", "LPT1", "lpt3.mkv", "PRN ", "NUL.",
+            "CONIN$", "conout$",
+        ] {
+            assert_eq!(allowed(&s(name), &roots), Err(PathError::Device), "{name}");
+        }
+        // Ordinary names that only start like a device are files like any other.
+        for name in [
+            "console.mp4",
+            "COM10.mp4",
+            "nullable.mp4",
+            "auxiliary.mkv",
+            "lpt.mp4",
+        ] {
+            fs::write(rec.join(name), b"v").expect("w");
+            assert!(allowed(&s(name), &roots).is_ok(), "{name}");
+        }
+        assert_eq!(
+            allowed(r"\\attacker\share\x.mp4", &roots),
+            Err(PathError::Outside),
+            "never resolved, so Windows never connects to the server"
+        );
+        assert_eq!(
+            allowed("//attacker/share/x.mp4", &roots),
+            Err(PathError::Outside)
+        );
+        assert!(is_network(r"\\nas\videos") && !is_network(r"C:\Videos"));
     }
 
     #[cfg(unix)]

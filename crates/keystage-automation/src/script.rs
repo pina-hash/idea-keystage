@@ -278,8 +278,13 @@ pub fn validate(s: &Script, screen: &Screen) -> Vec<String> {
                 if let Err(e) = screen.resolve(&a.target().unwrap_or_default()) {
                     bad(e);
                 }
-                if wait_idle.as_ref().is_some_and(|w| w.max_ms > MAX_IDLE_MS) {
-                    bad("wait_idle max_ms is at most 30000".into());
+                if let Some(w) = wait_idle {
+                    if w.max_ms > MAX_IDLE_MS {
+                        bad("wait_idle max_ms is at most 30000".into());
+                    }
+                    // A click's settle wait counts toward the total like a
+                    // `wait_idle` action, or 500 clicks could wait for hours.
+                    waited = waited.saturating_add(w.max_ms);
                 }
             }
             Action::Drag {
@@ -444,6 +449,18 @@ mod tests {
             validate(&empty, &screen()),
             vec!["the script has no actions".to_string()]
         );
+    }
+
+    #[test]
+    fn a_clicks_settle_wait_counts_toward_the_total() {
+        // 61 clicks that each wait up to 30 s: 30.5 minutes in all.
+        let click = json!({"op": "click", "wait_idle": {"max_ms": 30_000}});
+        let s = script(json!({ "actions": vec![click.clone(); 61] }));
+        let v = validate(&s, &screen());
+        assert_eq!(v.len(), 1, "{v:#?}");
+        assert!(v[0].contains("30 minutes"));
+        let ok = script(json!({ "actions": vec![click; 60] }));
+        assert_eq!(validate(&ok, &screen()), Vec::<String>::new());
     }
 
     #[test]

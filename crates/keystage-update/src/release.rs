@@ -96,6 +96,9 @@ impl Release {
             .strip_prefix('v')
             .and_then(Version::parse)
             .filter(|v| !v.is_prerelease())
+            // Exactly `v` and the version: `Version::parse` also strips a
+            // `v` of its own, so `vv0.3.0` would otherwise pass.
+            .filter(|v| self.tag_name == format!("v{v}"))
         else {
             return Err(UpdateError::BadTag);
         };
@@ -197,7 +200,7 @@ mod tests {
         let mut r = release("v0.3.0", &ALL);
         r.prerelease = true;
         assert_eq!(r.verdict(&c, &s), Err(UpdateError::NotARelease));
-        for tag in ["v1", "0.3.0", "v0.3", "v0.3.0-rc.1", "latest"] {
+        for tag in ["v1", "0.3.0", "v0.3", "v0.3.0-rc.1", "latest", "vv0.3.0"] {
             assert_eq!(
                 release(tag, &ALL).verdict(&c, &s),
                 Err(UpdateError::BadTag),
