@@ -46,7 +46,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle, Thread};
 use std::time::Duration;
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use keystage_core::pointer::PointerEntry;
 use keystage_core::profile::{select_profile, GENERAL_ID};
 use keystage_core::protocol::{Legends, ServerMsg, SolidworksMode};
@@ -937,6 +937,30 @@ impl PipelineHandle {
 
 /// Starts the pipeline thread. It starts the input hooks and the watcher
 /// itself (they unpark it) and reports them through `on_started`.
+/// Takes the watcher's queued events. The watcher's thread owns the only
+/// sender, so a disconnected channel means the watcher stopped while the
+/// pipeline still runs (its message loop failed): foreground, lock and
+/// focus changes can no longer be seen. The first time, one unknown
+/// foreground is added so the gate fails closed (ARCHITECTURE.md section 8,
+/// rule 3) instead of trusting the last app it heard of.
+pub fn drain_context(rx: &Receiver<ContextEvent>, lost: &mut bool) -> Vec<ContextEvent> {
+    let mut out = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(ev) => out.push(ev),
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => {
+                if !*lost {
+                    *lost = true;
+                    out.push(ContextEvent::Foreground(ForegroundInfo::unknown()));
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
 pub fn spawn<S, F>(core: Core, mut sink: S, on_started: F) -> std::io::Result<PipelineHandle>
 where
     S: Sink + Send + 'static,
@@ -968,6 +992,7 @@ where
             let mut buf: Vec<InputEvent> = Vec::with_capacity(256);
             let mut read = platform::read_modifiers;
             let mut guarded = Guarded::new(core);
+            let mut watcher_lost = false;
             loop {
                 let flow = guarded.run(
                     &mut buf,
@@ -978,14 +1003,13 @@ where
                             r.drain_into(buf);
                         }
                         let full = detection.as_ref().is_some_and(WatcherHandle::uia_active);
+                        let ctx = context
+                            .as_ref()
+                            .map(|c| drain_context(c, &mut watcher_lost))
+                            .unwrap_or_default();
                         rx.try_iter()
                             .map(Change::Control)
-                            .chain(
-                                context
-                                    .iter()
-                                    .flat_map(Receiver::try_iter)
-                                    .map(Change::Context),
-                            )
+                            .chain(ctx.into_iter().map(Change::Context))
                             .chain(std::iter::once(Change::PasswordDetection(full)))
                     },
                     &platform::now_ms,
@@ -2038,5 +2062,40 @@ mod tests {
                 other => panic!("not a context event: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_stopped_watcher_hides_everything() {
+        // Positive control: the watcher alive, its events pass unchanged.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut lost = false;
+        tx.send(fg(ForegroundKind::App, Some("notepad.exe")))
+            .expect("send");
+        let evs = drain_context(&rx, &mut lost);
+        assert_eq!(evs.len(), 1);
+        assert!(!lost);
+        let mut c = core_with(Settings::default());
+        let mut r = Rec::default();
+        for ev in evs {
+            c.on_context(ev, 1, &mut r);
+        }
+        type_some(&mut c, &mut r, 100);
+        assert!(!r.callouts().is_empty());
+        assert_eq!(c.gate().privacy(), None);
+        r.clear();
+        // The watcher stops: one unknown foreground, once, and nothing shows.
+        drop(tx);
+        let evs = drain_context(&rx, &mut lost);
+        assert!(lost);
+        assert_eq!(evs.len(), 1);
+        assert!(drain_context(&rx, &mut lost).is_empty());
+        for ev in evs {
+            c.on_context(ev, 200, &mut r);
+        }
+        r.clear();
+        type_some(&mut c, &mut r, 300);
+        assert!(r.callouts().is_empty(), "{:?}", r.callouts());
+        assert_eq!(r.keys(), 0);
+        assert_eq!(c.gate().privacy(), Some(Reason::Unidentified));
     }
 }

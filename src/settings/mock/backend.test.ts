@@ -150,6 +150,17 @@ describe('settings', () => {
 		await expect(ipc.settingsImport('C:\\missing.json')).rejects.toThrow('does not exist');
 	});
 
+	it('an imported file never turns input on', async () => {
+		const { ipc, backend } = make();
+		const shared = await ipc.getSettings();
+		shared.automation.allow_input = true;
+		shared.overlay.theme = 'carbon';
+		backend.peek().files.set('C:\\shared.json', JSON.stringify(shared));
+		const back = await ipc.settingsImport('C:\\shared.json');
+		expect(back.automation.allow_input).toBe(false);
+		expect(back.overlay.theme).toBe('carbon');
+	});
+
 	it('reset keeps setup finished and clears imports', async () => {
 		const { ipc } = make();
 		const s = await ipc.resetSettings();

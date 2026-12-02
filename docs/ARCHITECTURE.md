@@ -280,7 +280,7 @@ The settings file is `settings.json` in the Tauri app config folder (`%APPDATA%\
    Nothing else connects anywhere. No updater plugin.
 
 8. The OBS password is stored only as a DPAPI (CurrentUser) blob. Settings exports leave it out.
-9. The app sends keyboard and mouse input (section 14) only when a connector call asks for it, only while "Allow Claude to move the mouse and type" (`automation.allow_input`, off by default) is on, and only while the hooks are installed so a person taking over is noticed: any input without the injected mark, a physical Escape, a lock or a pause stops it at once. It never types (keys or text) while a password field, an excluded app or an unidentified foreground is in front. Injected input goes through the same hooks and every rule above, exactly like a person's: it is shown, logged and suppressed the same way. Nothing about it leaves the computer, and window titles are never read.
+9. The app sends keyboard and mouse input (section 14) only when a connector call asks for it, only while "Allow Claude to move the mouse and type" (`automation.allow_input`, off by default; importing a settings file never changes it) is on, and only while the hooks are installed so a person taking over is noticed: any input without the injected mark, a physical Escape, a lock or a pause stops it at once. It never types (keys or text) while a password field, an excluded app or an unidentified foreground is in front. Injected input goes through the same hooks and every rule above, exactly like a person's: it is shown, logged and suppressed the same way. Nothing about it leaves the computer, and window titles are never read.
 
 ## 9. Profiles
 

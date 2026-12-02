@@ -279,8 +279,10 @@ pub fn export_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         .map_err(|e| format!("Could not save {}: {}", display_name(path), io_words(&e)))
 }
 
-/// Reads a settings file chosen by the user. The current password blob and
-/// the finished first run are kept.
+/// Reads a settings file chosen by the user. The current password blob, the
+/// finished first run and "Allow Claude to move the mouse and type" are
+/// kept: a settings file from another computer never turns on input
+/// (ARCHITECTURE.md section 8, rule 9).
 pub fn import_settings(
     path: &Path,
     current: &Settings,
@@ -301,6 +303,7 @@ pub fn import_settings(
     let (mut next, mut issues) = Settings::from_json(text);
     next.obs.password_dpapi = current.obs.password_dpapi.clone();
     next.first_run_done = true;
+    next.automation.allow_input = current.automation.allow_input;
     issues.extend(next.validate());
     Ok((next, issues))
 }
@@ -480,6 +483,30 @@ mod tests {
         assert_eq!(imported.overlay.theme, "carbon");
         assert_eq!(imported.obs.password_dpapi.as_deref(), Some("TElWRQ=="));
         assert!(imported.first_run_done);
+    }
+
+    #[test]
+    fn import_never_turns_on_input() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("shared.json");
+        let mut shared = Settings::default();
+        shared.automation.allow_input = true;
+        shared.overlay.theme = "carbon".into();
+        export_settings(&path, &shared).expect("exported");
+        assert!(fs::read_to_string(&path)
+            .expect("r")
+            .contains("\"allow_input\": true"));
+        let (imported, _) = import_settings(&path, &Settings::default()).expect("imported");
+        assert!(!imported.automation.allow_input);
+        // The rest of the file still applies.
+        assert_eq!(imported.overlay.theme, "carbon");
+        // An import never turns it off either.
+        let mut current = Settings::default();
+        current.automation.allow_input = true;
+        shared.automation.allow_input = false;
+        export_settings(&path, &shared).expect("exported");
+        let (kept, _) = import_settings(&path, &current).expect("imported");
+        assert!(kept.automation.allow_input);
     }
 
     #[test]

@@ -526,7 +526,10 @@ export function createMockBackend(opts: MockOptions): MockBackend {
 				} catch {
 					throw new MockError(`${path} is not a settings file.`);
 				}
-				applySettings(validate(parsed));
+				const next = validate(parsed);
+				// As the app: a settings file never turns input on or off.
+				next.automation.allow_input = settings.automation.allow_input;
+				applySettings(next);
 				return clone(settings);
 			}
 			case 'server_urls':
