@@ -24,3 +24,12 @@ An audit of the local server (Host and Origin rules, the control API gate, file 
 ## Not verified
 
 - The app crate (`src-tauri`): `cargo test -p idea-keystage` did not finish building on Linux within 5 minutes and `cargo xwin` is not installed, so neither ran. The device name and network path refusals are tested on Linux as text rules; Windows behavior of `canonicalize` on such paths was not exercised.
+
+## Second pass (2026-12-02)
+
+A deeper pass over `keystage-core` (imports, processor, settings), `keystage-session` (recording clock and every export), `keystage-obs` (auth, reconnect backoff, frame limits, status), the server WebSocket hub (bounded broadcast with a fresh snapshot on lag, send timeouts, message size limits) and `src/lib/protocol.ts` (strict guards and clamped normalizing). Those held up: the import parsers survived 200,000 mutated `.txt`, `.sldreg` and `.reg` inputs in a debug build with no panic. Two defects were fixed, each with a test that fails without the fix.
+
+- **Recording clock and SRT arithmetic** (`keystage_session::clock`, `export::srt`): a session file is read back from disk, so its times are not guaranteed sane. An end before the start made `map` subtract into a negative (`end - session_start`), and a huge OBS duration sample or huge linger and minimum cue settings made `rec_at` and the cue math add past `u64::MAX`. That panics in a debug build and wraps to a near-zero time in a release build. Those sums now saturate. Tests: `an_end_before_the_start_exports_without_panicking` (every format, plus the same session with a sane end still exports the callout) and `huge_times_saturate_instead_of_wrapping`.
+- **OBS duration extrapolation** (`keystage_obs::status::Recording::duration_at`): a reported `outputDuration` of `1e300` becomes `u64::MAX`, and adding the time since the sample overflowed. It now saturates. Test: `a_huge_reported_duration_saturates`.
+
+Measured: `cargo test` 334 passed (331 before), 0 failed; `cargo clippy --all-targets -- -D warnings` and `cargo fmt --all --check` clean. No front-end file changed, so `npm run check` and `npm test` were not rerun. Not verified: the app crate (`src-tauri`) on Windows, as in the first pass.

@@ -270,12 +270,20 @@ pub fn srt(session: &Session, opts: &ExportOptions) -> Export {
     let mut i = 0;
     while i < items.len() {
         let start = items[i].start;
-        let mut end = (items[i].last + opts.linger_ms).max(start + min_cue);
+        let mut end = items[i]
+            .last
+            .saturating_add(opts.linger_ms)
+            .max(start.saturating_add(min_cue));
         let mut lines = vec![caption_line(items[i].callout)];
         let mut j = i + 1;
-        while j < items.len() && items[j].start < start + min_cue {
+        while j < items.len() && items[j].start < start.saturating_add(min_cue) {
             lines.push(caption_line(items[j].callout));
-            end = end.max((items[j].last + opts.linger_ms).max(items[j].start + min_cue));
+            end = end.max(
+                items[j]
+                    .last
+                    .saturating_add(opts.linger_ms)
+                    .max(items[j].start.saturating_add(min_cue)),
+            );
             j += 1;
         }
         if lines.len() > max_lines {
@@ -285,7 +293,7 @@ pub fn srt(session: &Session, opts: &ExportOptions) -> Export {
             end = end.min(next.start);
         }
         if let Some(ve) = video_end {
-            end = end.min(ve.max(start + 1));
+            end = end.min(ve.max(start.saturating_add(1)));
         }
         cues.push(Cue { start, end, lines });
         i = j;
@@ -937,6 +945,100 @@ mod tests {
         assert_eq!(
             file_name(&s, ExportFormat::Chapters),
             "2026-10-01T00-00-00Z-chapters.txt"
+        );
+    }
+}
+
+/// A session file edited by hand or damaged on disk can hold times no
+/// running app would write. Exporting it must never panic or wrap around.
+#[cfg(test)]
+mod malformed_file_tests {
+    use super::*;
+    use crate::clock::{ClockSample, RecordEvent};
+    use crate::session::SessionLog;
+    use keystage_core::Chip;
+
+    fn combo_at(t: u64) -> Callout {
+        Callout {
+            id: 1,
+            kind: CalloutKind::Combo,
+            steps: vec![vec![
+                Chip::new("Ctrl", "Ctrl", ChipKind::Modifier),
+                Chip::new("A", "A", ChipKind::Key),
+            ]],
+            text: None,
+            count: 1,
+            caption: None,
+            context: None,
+            profile: None,
+            t_ms: t,
+            updated_ms: t,
+            x: None,
+            y: None,
+            monitor: None,
+        }
+    }
+
+    const FORMATS: [ExportFormat; 4] = [
+        ExportFormat::Srt,
+        ExportFormat::Md,
+        ExportFormat::Json,
+        ExportFormat::Chapters,
+    ];
+
+    #[test]
+    fn an_end_before_the_start_exports_without_panicking() {
+        let mut log = SessionLog::start("s", 0, 5_000);
+        log.add_callout(&combo_at(6_000));
+        let mut s = log.session().clone();
+        s.end_ms = Some(1_000);
+        for f in FORMATS {
+            let _ = export(&s, f, &ExportOptions::default());
+        }
+        // The callout is after the (bad) end, so it is not in the video.
+        let out = srt(&s, &ExportOptions::default());
+        assert_eq!(out.text, "");
+        assert!(out.warnings.contains(&ExportWarning::Empty));
+        // The same session with a sane end keeps the callout.
+        s.end_ms = Some(9_000);
+        let out = srt(&s, &ExportOptions::default());
+        assert!(out.text.contains("00:00:01,000 --> "), "{}", out.text);
+    }
+
+    #[test]
+    fn huge_times_saturate_instead_of_wrapping() {
+        let mut log = SessionLog::start("s", 0, 0);
+        log.record_event(1_000, RecordEvent::Started);
+        log.add_callout(&combo_at(u64::MAX - 10));
+        let mut s = log.session().clone();
+        s.recording.samples.push(ClockSample {
+            t_ms: 2_000,
+            duration_ms: u64::MAX - 5,
+            paused: false,
+        });
+        for f in FORMATS {
+            let _ = export(&s, f, &ExportOptions::default());
+        }
+        let opts = ExportOptions {
+            linger_ms: u64::MAX,
+            min_cue_ms: u64::MAX,
+            ..ExportOptions::default()
+        };
+        let out = srt(&s, &opts);
+        // One cue, and its end is not before its start (a wrapped sum would
+        // have put it near zero).
+        assert_eq!(out.text.matches(" --> ").count(), 1, "{}", out.text);
+        let line = out.text.lines().nth(1).unwrap();
+        let (a, b) = line.split_once(" --> ").unwrap();
+        let ms = |t: &str| -> u128 {
+            let (hms, f) = t.split_once(',').unwrap();
+            let p: Vec<u128> = hms.split(':').map(|x| x.parse().unwrap()).collect();
+            ((p[0] * 60 + p[1]) * 60 + p[2]) * 1000 + f.parse::<u128>().unwrap()
+        };
+        assert!(ms(b) >= ms(a), "{line}");
+        assert!(
+            ms(a) > 1_000_000,
+            "the start saturated high, not wrapped: {line}"
         );
     }
 }

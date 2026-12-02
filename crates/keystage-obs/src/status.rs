@@ -156,7 +156,11 @@ impl Recording {
     pub fn duration_at(&self, now: Instant) -> u64 {
         match (self.state, self.sample) {
             (RecordState::Recording, Some(s)) if !s.paused => {
-                s.duration_ms + now.saturating_duration_since(s.at).as_millis() as u64
+                // A server may report any duration (a huge float becomes
+                // u64::MAX), so the sum saturates instead of overflowing.
+                let since = now.saturating_duration_since(s.at).as_millis();
+                s.duration_ms
+                    .saturating_add(u64::try_from(since).unwrap_or(u64::MAX))
             }
             _ => self.duration_ms,
         }
@@ -343,6 +347,26 @@ mod tests {
         let empty = Recording::default();
         assert_eq!(empty.to_wire().timecode, "00:00:00.000");
         assert_eq!(timecode(3_723_004), "01:02:03.004");
+    }
+
+    #[test]
+    fn a_huge_reported_duration_saturates() {
+        // `outputDuration: 1e300` parses to u64::MAX; extrapolating from it
+        // must not overflow (a panic in a debug build, a wrap to a tiny
+        // time in a release build).
+        let t0 = Instant::now();
+        let r = Recording {
+            state: RecordState::Recording,
+            timecode: String::new(),
+            duration_ms: u64::MAX,
+            sample: Some(DurationSample {
+                at: t0,
+                duration_ms: u64::MAX,
+                paused: false,
+            }),
+        };
+        assert_eq!(r.duration_at(t0 + Duration::from_millis(550)), u64::MAX);
+        let _ = r.to_wire();
     }
 
     #[test]

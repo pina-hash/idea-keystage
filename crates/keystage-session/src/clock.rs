@@ -105,7 +105,7 @@ impl Span {
         }
         let a = &self.anchors;
         if a.is_empty() {
-            return self.base_rec + t.saturating_sub(self.from);
+            return self.base_rec.saturating_add(t.saturating_sub(self.from));
         }
         let first = a[0];
         if t <= first.0 {
@@ -117,9 +117,9 @@ impl Span {
         match a.get(i + 1) {
             Some(&(t1, d1)) if t1 > t0 && d1 >= d0 => {
                 let num = u128::from(t - t0) * u128::from(d1 - d0);
-                d0 + (num / u128::from(t1 - t0)) as u64
+                d0.saturating_add(u64::try_from(num / u128::from(t1 - t0)).unwrap_or(u64::MAX))
             }
-            _ => d0 + (t - t0),
+            _ => d0.saturating_add(t - t0),
         }
     }
 
@@ -396,7 +396,7 @@ impl RecordingClock {
             if let Some(end) = self.session_end {
                 if t > end {
                     return Mapped {
-                        rec_ms: end - self.session_start,
+                        rec_ms: end.saturating_sub(self.session_start),
                         position: Position::After,
                     };
                 }
